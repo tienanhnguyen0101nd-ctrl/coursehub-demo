@@ -8,7 +8,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .database import engine
+from .demo_guard import demo_read_only_guard
 from .schemas import CapacityUpdate, EnrollmentCreate
+from .section_filters import filter_sections
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type"],
 )
+app.middleware("http")(demo_read_only_guard)
 
 
 @app.get("/")
@@ -119,7 +122,7 @@ def list_lecturers() -> list[dict[str, object]]:
 @app.get("/sections")
 def list_sections(
     q: str | None = Query(default=None, min_length=1),
-    course_code: str | None = Query(default=None, min_length=1),
+    course_code: str | None = None,
     available_only: bool = False,
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=10, ge=1, le=100),
@@ -153,13 +156,9 @@ def list_sections(
 
     if course_code is not None:
         code_clean = course_code.strip().upper()
-        if not code_clean:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="course_code khong duoc rong",
-            )
-        sql += " AND v.course_code = :course_code"
-        parameters["course_code"] = code_clean
+        if code_clean:
+            sql += " AND v.course_code = :course_code"
+            parameters["course_code"] = code_clean
 
     if available_only:
         sql += " AND v.remaining > 0"
@@ -169,7 +168,11 @@ def list_sections(
     with engine.connect() as connection:
         rows = connection.execute(text(sql), parameters).mappings().all()
 
-    return [dict(row) for row in rows]
+    return filter_sections(
+        [dict(row) for row in rows],
+        course_code=course_code,
+        available_only=available_only,
+    )
 
 
 @app.get("/sections/{section_id}")
